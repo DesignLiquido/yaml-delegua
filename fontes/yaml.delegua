@@ -1,0 +1,8 @@
+// Pacote `yaml`: conversão entre dicionários de Delégua e YAML, escrito em Delégua.
+//
+// Ponto de entrada do pacote (veja pacoteca.jsonc). Uso:
+//
+//     importar tudo como yaml de "yaml"
+//
+// A interface segue a do pacote npm @designliquido/delegua-yaml, usado pelo delegua-node,
+// para que o mesmo programa funcione em todas as realizações.
