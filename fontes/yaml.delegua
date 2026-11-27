@@ -1,8 +1,1181 @@
-// Pacote `yaml`: conversão entre dicionários de Delégua e YAML, escrito em Delégua.
+// Pacote `yaml`: leitura e escrita de YAML, escrito em Delégua.
 //
 // Ponto de entrada do pacote (veja pacoteca.jsonc). Uso:
 //
 //     importar tudo como yaml de "yaml"
 //
-// A interface segue a do pacote npm @designliquido/delegua-yaml, usado pelo delegua-node,
-// para que o mesmo programa funcione em todas as realizações.
+//     var dados = yaml.yamlParaDicionario("openapi: 3.0.0\nservers:\n  - url: 'https://api.exemplo.com'")
+//     escreva(dados["servers"][0]["url"])
+//     escreva(yaml.objetoDeleguaParaYaml(dados))
+//
+// A interface segue a do pacote npm @designliquido/delegua-yaml, usado pelo delegua-node
+// (yamlParaDicionario, objetoDeleguaParaYaml), com duas funções a mais para arquivos:
+// lerYaml e escreverYaml.
+//
+// Leitura (YAML 1.2, esquema core): mapas e sequências em bloco e em fluxo ([..], {..}),
+// escalares simples, entre aspas simples e duplas (com escapes), escalares em bloco (| e >,
+// com os indicadores de corte - e + e de indentação), comentários, âncoras (&) e
+// referências (*), etiquetas !!str, !!int e !!float, e marcadores de documento (--- e ...).
+// Só o primeiro documento é lido. Valores: mapa → dicionário, sequência → vetor,
+// null/~/vazio → nulo, true/false → lógico, inteiros (decimais, 0x, 0o) e reais (.inf, .nan)
+// → número; o resto → texto.
+//
+// Escrita: como o delegua-yaml (pacote `yaml` do npm com chaves simples e textos entre
+// aspas simples).
+importar tudo como arquivos de "arquivos"
+importar tudo como rede de "rede"
+
+// ── Funções da interface do delegua-yaml ──
+
+// Converte um texto YAML em valor de Delégua (normalmente um dicionário). Lança um erro se o
+// YAML for inválido.
+funcao yamlParaDicionario(conteudoYaml) {
+    var estado = criarEstado(texto(conteudoYaml))
+    var resultado = analisarBloco(estado, -1)
+    var restante = proximaSignificativa(estado)
+    se restante >= 0 {
+        falhar "YAML inválido: conteúdo inesperado na linha " + texto(restante + 1)
+    }
+    retorna resultado
+}
+
+// Converte um valor de Delégua em texto YAML.
+funcao objetoDeleguaParaYaml(objeto) {
+    retorna serializarNo(objeto, "") + "\n"
+}
+
+// ── Funções adicionais ──
+
+// Lê e converte um arquivo YAML.
+funcao lerYaml(caminho) {
+    se nao arquivos.eArquivo(caminho) {
+        falhar "Arquivo YAML não encontrado: " + caminho
+    }
+    retorna yamlParaDicionario(arquivos.lerTexto(caminho))
+}
+
+// Grava um valor de Delégua como YAML em um arquivo.
+funcao escreverYaml(caminho, objeto) {
+    se nao arquivos.escreverTexto(caminho, objetoDeleguaParaYaml(objeto)) {
+        falhar "Não foi possível escrever o arquivo YAML: " + caminho
+    }
+}
+
+// ── Utilitários ──
+
+funcao ehVetor(valor) {
+    se valor == nulo {
+        retorna falso
+    }
+    var tipoValor = tipo de valor
+    retorna tipoValor == "vetor" ou tipoValor == "tupla" ou texto(tipoValor).terminaCom("[]")
+}
+
+funcao ehDicionario(valor) {
+    se valor == nulo {
+        retorna falso
+    }
+    var tipoValor = tipo de valor
+    retorna tipoValor == "dicionário" ou tipoValor == "dicionario"
+}
+
+funcao ehTexto(valor) {
+    se valor == nulo {
+        retorna falso
+    }
+    var tipoValor = tipo de valor
+    retorna tipoValor == "texto"
+}
+
+funcao ehLogico(valor) {
+    se valor == nulo {
+        retorna falso
+    }
+    var tipoValor = tipo de valor
+    retorna tipoValor == "lógico" ou tipoValor == "logico"
+}
+
+funcao repetir(trecho, vezes) {
+    var resultado = ""
+    var i = 0
+    enquanto i < vezes {
+        resultado = resultado + trecho
+        i = i + 1
+    }
+    retorna resultado
+}
+
+funcao iniciaCom(trecho, prefixo) {
+    se trecho.tamanho() < prefixo.tamanho() {
+        retorna falso
+    }
+    retorna trecho.subtexto(0, prefixo.tamanho()) == prefixo
+}
+
+funcao ehEspaco(caractere) {
+    retorna caractere == " " ou caractere == "\t"
+}
+
+funcao indentacaoDe(linha) {
+    var i = 0
+    enquanto i < linha.tamanho() e linha[i] == " " {
+        i = i + 1
+    }
+    retorna i
+}
+
+funcao aparadoDireita(trecho) {
+    var fim = trecho.tamanho()
+    enquanto fim > 0 e ehEspaco(trecho[fim - 1]) {
+        fim = fim - 1
+    }
+    retorna trecho.subtexto(0, fim)
+}
+
+// Remove o comentário (# precedido de espaço, ou no início) fora de aspas.
+funcao semComentario(trecho) {
+    var aspas = ""
+    var i = 0
+    enquanto i < trecho.tamanho() {
+        var caractere = trecho[i]
+        se aspas == "'" {
+            se caractere == "'" {
+                se i + 1 < trecho.tamanho() e trecho[i + 1] == "'" {
+                    i = i + 1
+                } senao {
+                    aspas = ""
+                }
+            }
+        } senao se aspas == "\"" {
+            se caractere == "\\" {
+                i = i + 1
+            } senao se caractere == "\"" {
+                aspas = ""
+            }
+        } senao {
+            var anterior = " "
+            se i > 0 {
+                anterior = trecho[i - 1]
+            }
+            se caractere == "#" e ehEspaco(anterior) {
+                retorna aparadoDireita(trecho.subtexto(0, i))
+            }
+            se (caractere == "'" ou caractere == "\"") e (ehEspaco(anterior) ou anterior == "," ou anterior == "[" ou anterior == "{" ou anterior == ":") {
+                aspas = caractere
+            }
+        }
+        i = i + 1
+    }
+    retorna aparadoDireita(trecho)
+}
+
+// ── Leitura: linhas ──
+
+// Separa as linhas e isola o primeiro documento (diretivas, --- e ...).
+funcao criarEstado(conteudo) {
+    var brutas = conteudo.dividir("\n")
+    var linhas = []
+    var temConteudo = falso
+    var i = 0
+    enquanto i < brutas.tamanho() {
+        var linha = brutas[i]
+        se linha.terminaCom("\r") {
+            linha = linha.subtexto(0, linha.tamanho() - 1)
+        }
+        var ehMarcador = linha == "---" ou iniciaCom(linha, "--- ") ou iniciaCom(linha, "---\t")
+        se linha == "..." ou iniciaCom(linha, "... ") {
+            sustar
+        }
+        se ehMarcador {
+            se temConteudo {
+                sustar
+            }
+            linhas.adicionar("    " + linha.subtexto(3, linha.tamanho()))
+            temConteudo = semComentario(linha.subtexto(3, linha.tamanho())).aparar() != ""
+        } senao se nao temConteudo e iniciaCom(linha, "%") {
+            linhas.adicionar("")
+        } senao {
+            linhas.adicionar(linha)
+            se semComentario(linha).aparar() != "" {
+                temConteudo = verdadeiro
+            }
+        }
+        i = i + 1
+    }
+    var ancoras = {}
+    var estado = { "linhas": linhas, "posicao": 0, "ancoras": ancoras }
+    retorna estado
+}
+
+// Índice da próxima linha com conteúdo (a partir da posição atual), ou -1. Avança a posição
+// até ela.
+funcao proximaSignificativa(estado) {
+    var linhas = estado["linhas"]
+    var i = estado["posicao"]
+    enquanto i < linhas.tamanho() {
+        se semComentario(linhas[i]).aparar() != "" {
+            estado["posicao"] = i
+            retorna i
+        }
+        i = i + 1
+    }
+    estado["posicao"] = i
+    retorna -1
+}
+
+funcao ehItemSequencia(conteudo) {
+    retorna conteudo == "-" ou iniciaCom(conteudo, "- ") ou iniciaCom(conteudo, "-\t")
+}
+
+// Posição do ":" que separa chave e valor numa entrada de mapa em bloco, ou -1.
+funcao posicaoDoisPontos(conteudo) {
+    var i = 0
+    var tamanho = conteudo.tamanho()
+    se tamanho > 0 e (conteudo[0] == "'" ou conteudo[0] == "\"") {
+        var aspas = conteudo[0]
+        i = 1
+        enquanto i < tamanho {
+            se aspas == "\"" e conteudo[i] == "\\" {
+                i = i + 2
+            } senao se conteudo[i] == aspas {
+                se aspas == "'" e i + 1 < tamanho e conteudo[i + 1] == "'" {
+                    i = i + 2
+                } senao {
+                    sustar
+                }
+            } senao {
+                i = i + 1
+            }
+        }
+        i = i + 1
+        enquanto i < tamanho e ehEspaco(conteudo[i]) {
+            i = i + 1
+        }
+        se i < tamanho e conteudo[i] == ":" {
+            retorna i
+        }
+        retorna -1
+    }
+    se tamanho > 0 e (conteudo[0] == "[" ou conteudo[0] == "{") {
+        retorna -1
+    }
+    enquanto i < tamanho {
+        se conteudo[i] == ":" e (i + 1 == tamanho ou ehEspaco(conteudo[i + 1])) {
+            retorna i
+        }
+        i = i + 1
+    }
+    retorna -1
+}
+
+// ── Leitura: blocos ──
+
+// Nó em bloco cuja indentação é maior que `indentacaoPai` (ou nulo, se não houver).
+funcao analisarBloco(estado, indentacaoPai) {
+    var indice = proximaSignificativa(estado)
+    se indice < 0 {
+        retorna nulo
+    }
+    var linha = estado["linhas"][indice]
+    var indentacao = indentacaoDe(linha)
+    se indentacao <= indentacaoPai {
+        retorna nulo
+    }
+    var conteudo = semComentario(linha.subtexto(indentacao, linha.tamanho()))
+    se ehItemSequencia(conteudo) {
+        retorna analisarSequencia(estado, indentacao)
+    }
+    se posicaoDoisPontos(conteudo) >= 0 {
+        retorna analisarMapa(estado, indentacao)
+    }
+    retorna analisarValorDeEntrada(estado, indice, indentacaoPai, conteudo)
+}
+
+funcao analisarSequencia(estado, indentacao) {
+    var linhas = estado["linhas"]
+    var resultado = []
+    enquanto verdadeiro {
+        var indice = proximaSignificativa(estado)
+        se indice < 0 {
+            sustar
+        }
+        var linha = linhas[indice]
+        se indentacaoDe(linha) != indentacao {
+            sustar
+        }
+        var conteudo = semComentario(linha.subtexto(indentacao, linha.tamanho()))
+        se nao ehItemSequencia(conteudo) {
+            sustar
+        }
+        se conteudo.subtexto(1, conteudo.tamanho()).aparar() == "" {
+            estado["posicao"] = indice + 1
+        } senao {
+            // O conteúdo do item passa a ser um nó na coluna depois do "-".
+            linhas[indice] = linha.subtexto(0, indentacao) + " " + linha.subtexto(indentacao + 1, linha.tamanho())
+        }
+        var item = analisarBloco(estado, indentacao)
+        resultado.adicionar(item)
+    }
+    retorna resultado
+}
+
+funcao analisarMapa(estado, indentacao) {
+    var linhas = estado["linhas"]
+    var resultado = {}
+    enquanto verdadeiro {
+        var indice = proximaSignificativa(estado)
+        se indice < 0 {
+            sustar
+        }
+        var linha = linhas[indice]
+        se indentacaoDe(linha) != indentacao {
+            sustar
+        }
+        var conteudo = semComentario(linha.subtexto(indentacao, linha.tamanho()))
+        se ehItemSequencia(conteudo) {
+            sustar
+        }
+        var posicao = posicaoDoisPontos(conteudo)
+        se posicao < 0 {
+            falhar "YAML inválido: esperada uma entrada 'chave: valor' na linha " + texto(indice + 1)
+        }
+        var chave = analisarChave(estado, conteudo.subtexto(0, posicao).aparar())
+        var resto = conteudo.subtexto(posicao + 1, conteudo.tamanho()).aparar()
+        var valorEntrada = analisarValorDeEntrada(estado, indice, indentacao, resto)
+        resultado[chave] = valorEntrada
+    }
+    retorna resultado
+}
+
+funcao analisarChave(estado, trecho) {
+    se trecho.tamanho() > 0 e (trecho[0] == "'" ou trecho[0] == "\"" ou trecho[0] == "[" ou trecho[0] == "{") {
+        var cursor = { "texto": trecho, "posicao": 0 }
+        var chave = valorEmFluxo(estado, cursor, falso)
+        retorna texto(chave)
+    }
+    retorna trecho
+}
+
+// Valor que começa em `resto` (o que vem depois de "chave:" ou "-", ou a linha toda) na
+// linha `indice`; linhas de continuação precisam de indentação maior que `indentacaoPai`.
+funcao analisarValorDeEntrada(estado, indice, indentacaoPai, resto) {
+    var linhas = estado["linhas"]
+    se resto == "" {
+        estado["posicao"] = indice + 1
+        var proxima = proximaSignificativa(estado)
+        se proxima >= 0 {
+            var linhaProxima = linhas[proxima]
+            var indentacaoProxima = indentacaoDe(linhaProxima)
+            se indentacaoProxima == indentacaoPai e ehItemSequencia(semComentario(linhaProxima.subtexto(indentacaoProxima, linhaProxima.tamanho()))) {
+                retorna analisarSequencia(estado, indentacaoPai)
+            }
+        }
+        retorna analisarBloco(estado, indentacaoPai)
+    }
+    // Âncora ou etiqueta sozinhas: o valor vem nas linhas seguintes.
+    se resto[0] == "&" ou resto[0] == "!" {
+        var partes = resto.dividir(" ")
+        var semPropriedades = verdadeiro
+        var k = 0
+        enquanto k < partes.tamanho() {
+            var parte = partes[k]
+            se parte != "" e parte[0] != "&" e parte[0] != "!" {
+                semPropriedades = falso
+            }
+            k = k + 1
+        }
+        se semPropriedades {
+            var valorBloco = analisarValorDeEntrada(estado, indice, indentacaoPai, "")
+            var j = 0
+            enquanto j < partes.tamanho() {
+                se partes[j] != "" e partes[j][0] == "&" {
+                    var ancorasBloco = estado["ancoras"]
+                    ancorasBloco[partes[j].subtexto(1, partes[j].tamanho())] = valorBloco
+                }
+                j = j + 1
+            }
+            retorna valorBloco
+        }
+    }
+    se resto[0] == "|" ou resto[0] == ">" {
+        retorna analisarEscalarEmBloco(estado, indice, indentacaoPai, resto)
+    }
+    // Escalar ou coleção em fluxo, talvez continuado nas linhas seguintes.
+    var completo = resto
+    var quebrasPendentes = 0
+    var i = indice + 1
+    estado["posicao"] = indice + 1
+    enquanto i < linhas.tamanho() {
+        var linha = linhas[i]
+        var semComentarios = semComentario(linha)
+        se semComentarios.aparar() == "" {
+            se linha.aparar() != "" {
+                sustar
+            }
+            quebrasPendentes = quebrasPendentes + 1
+            i = i + 1
+            continua
+        }
+        se indentacaoDe(linha) <= indentacaoPai {
+            sustar
+        }
+        se quebrasPendentes > 0 {
+            completo = completo + repetir("\n", quebrasPendentes)
+        } senao {
+            completo = completo + " "
+        }
+        completo = completo + semComentarios.aparar()
+        quebrasPendentes = 0
+        i = i + 1
+        estado["posicao"] = i
+    }
+    retorna analisarEmLinha(estado, completo, indice)
+}
+
+// Escalar em bloco: | (literal) ou > (dobrado), com indicadores de corte (- e +) e de
+// indentação (1 a 9).
+funcao analisarEscalarEmBloco(estado, indice, indentacaoPai, cabecalho) {
+    var linhas = estado["linhas"]
+    var dobrado = cabecalho[0] == ">"
+    var corte = ""
+    var indentacaoExplicita = 0
+    var c = 1
+    enquanto c < cabecalho.tamanho() {
+        var indicador = cabecalho[c]
+        se indicador == "-" ou indicador == "+" {
+            corte = indicador
+        } senao se "123456789".inclui(indicador) {
+            indentacaoExplicita = numero(indicador)
+        } senao se nao ehEspaco(indicador) {
+            falhar "YAML inválido: cabeçalho de escalar em bloco na linha " + texto(indice + 1)
+        }
+        c = c + 1
+    }
+    var base = indentacaoPai
+    se base < 0 {
+        base = 0
+    }
+    var indentacaoConteudo = -1
+    se indentacaoExplicita > 0 {
+        indentacaoConteudo = base + indentacaoExplicita
+        se indentacaoPai < 0 {
+            indentacaoConteudo = indentacaoExplicita
+        }
+    } senao {
+        var p = indice + 1
+        enquanto p < linhas.tamanho() {
+            se linhas[p].aparar() != "" {
+                indentacaoConteudo = indentacaoDe(linhas[p])
+                sustar
+            }
+            p = p + 1
+        }
+    }
+    var corpo = []
+    var i = indice + 1
+    enquanto i < linhas.tamanho() {
+        var linha = linhas[i]
+        se linha.aparar() == "" {
+            se indentacaoConteudo > 0 e linha.tamanho() > indentacaoConteudo {
+                corpo.adicionar(linha.subtexto(indentacaoConteudo, linha.tamanho()))
+            } senao {
+                corpo.adicionar("")
+            }
+            i = i + 1
+            continua
+        }
+        se indentacaoConteudo <= indentacaoPai ou indentacaoDe(linha) < indentacaoConteudo {
+            sustar
+        }
+        corpo.adicionar(linha.subtexto(indentacaoConteudo, linha.tamanho()))
+        i = i + 1
+    }
+    estado["posicao"] = i
+
+    // Linhas vazias no fim ficam de fora do conteúdo e entram no corte.
+    var ultima = corpo.tamanho() - 1
+    enquanto ultima >= 0 e corpo[ultima] == "" {
+        ultima = ultima - 1
+    }
+    var finaisVazias = corpo.tamanho() - 1 - ultima
+    se ultima < 0 {
+        se corte == "+" {
+            retorna repetir("\n", finaisVazias)
+        }
+        retorna ""
+    }
+
+    var resultado = ""
+    se nao dobrado {
+        var k = 0
+        enquanto k <= ultima {
+            se k > 0 {
+                resultado = resultado + "\n"
+            }
+            resultado = resultado + corpo[k]
+            k = k + 1
+        }
+    } senao {
+        var primeira = verdadeiro
+        var anteriorNormal = falso
+        var pendentes = 0
+        var m = 0
+        enquanto m <= ultima {
+            var linhaCorpo = corpo[m]
+            se linhaCorpo == "" {
+                pendentes = pendentes + 1
+            } senao {
+                var normal = nao ehEspaco(linhaCorpo[0])
+                se primeira {
+                    resultado = repetir("\n", pendentes) + linhaCorpo
+                } senao se anteriorNormal e normal {
+                    se pendentes > 0 {
+                        resultado = resultado + repetir("\n", pendentes) + linhaCorpo
+                    } senao {
+                        resultado = resultado + " " + linhaCorpo
+                    }
+                } senao {
+                    resultado = resultado + repetir("\n", pendentes + 1) + linhaCorpo
+                }
+                pendentes = 0
+                primeira = falso
+                anteriorNormal = normal
+            }
+            m = m + 1
+        }
+    }
+    se corte == "-" {
+        retorna resultado
+    }
+    se corte == "+" {
+        retorna resultado + "\n" + repetir("\n", finaisVazias)
+    }
+    retorna resultado + "\n"
+}
+
+// ── Leitura: valores numa linha ──
+
+funcao analisarEmLinha(estado, trecho, indice) {
+    var cursor = { "texto": trecho, "posicao": 0 }
+    var resultado = valorEmFluxo(estado, cursor, falso)
+    pularEspacosCursor(cursor)
+    se cursor["posicao"] < trecho.tamanho() {
+        falhar "YAML inválido: conteúdo inesperado depois do valor na linha " + texto(indice + 1)
+    }
+    retorna resultado
+}
+
+funcao pularEspacosCursor(cursor) {
+    var trecho = cursor["texto"]
+    var i = cursor["posicao"]
+    enquanto i < trecho.tamanho() e (ehEspaco(trecho[i]) ou trecho[i] == "\n") {
+        i = i + 1
+    }
+    cursor["posicao"] = i
+}
+
+// Lê um nome de âncora, referência ou etiqueta (até espaço ou pontuação de fluxo).
+funcao lerNome(cursor) {
+    var trecho = cursor["texto"]
+    var inicio = cursor["posicao"]
+    var i = inicio
+    enquanto i < trecho.tamanho() e nao ehEspaco(trecho[i]) e trecho[i] != "\n" e trecho[i] != "," e trecho[i] != "]" e trecho[i] != "}" {
+        i = i + 1
+    }
+    cursor["posicao"] = i
+    retorna trecho.subtexto(inicio, i)
+}
+
+funcao valorEmFluxo(estado, cursor, emFluxo) {
+    pularEspacosCursor(cursor)
+    var trecho = cursor["texto"]
+    var posicao = cursor["posicao"]
+    se posicao >= trecho.tamanho() {
+        retorna nulo
+    }
+    var caractere = trecho[posicao]
+    se caractere == "[" {
+        retorna sequenciaEmFluxo(estado, cursor)
+    }
+    se caractere == "{" {
+        retorna mapaEmFluxo(estado, cursor)
+    }
+    se caractere == "'" {
+        retorna textoAspasSimples(cursor)
+    }
+    se caractere == "\"" {
+        retorna textoAspasDuplas(cursor)
+    }
+    se caractere == "*" {
+        cursor["posicao"] = posicao + 1
+        var nomeReferencia = lerNome(cursor)
+        se nao estado["ancoras"].contem(nomeReferencia) {
+            falhar "YAML inválido: âncora não definida: " + nomeReferencia
+        }
+        retorna estado["ancoras"][nomeReferencia]
+    }
+    se caractere == "&" {
+        cursor["posicao"] = posicao + 1
+        var nomeAncora = lerNome(cursor)
+        var valorAncorado = valorEmFluxo(estado, cursor, emFluxo)
+        var ancoras = estado["ancoras"]
+        ancoras[nomeAncora] = valorAncorado
+        retorna valorAncorado
+    }
+    se caractere == "!" {
+        var etiqueta = lerNome(cursor)
+        pularEspacosCursor(cursor)
+        var proximo = ""
+        se cursor["posicao"] < trecho.tamanho() {
+            proximo = trecho[cursor["posicao"]]
+        }
+        se etiqueta == "!!str" e proximo != "'" e proximo != "\"" e proximo != "[" e proximo != "{" {
+            retorna lerSimples(cursor, emFluxo)
+        }
+        var valorEtiquetado = valorEmFluxo(estado, cursor, emFluxo)
+        se (etiqueta == "!!int" ou etiqueta == "!!float") e ehTexto(valorEtiquetado) {
+            var convertido = numeroYaml(valorEtiquetado)
+            se convertido["ok"] {
+                retorna convertido["numero"]
+            }
+        }
+        se etiqueta == "!!str" e nao ehTexto(valorEtiquetado) e nao ehVetor(valorEtiquetado) e nao ehDicionario(valorEtiquetado) {
+            retorna texto(valorEtiquetado)
+        }
+        retorna valorEtiquetado
+    }
+    retorna resolverEscalar(lerSimples(cursor, emFluxo))
+}
+
+// Escalar simples (sem aspas): em fluxo, termina em ",", "]", "}" ou ": ".
+funcao lerSimples(cursor, emFluxo) {
+    var trecho = cursor["texto"]
+    var inicio = cursor["posicao"]
+    var i = inicio
+    se emFluxo {
+        enquanto i < trecho.tamanho() {
+            var caractere = trecho[i]
+            se caractere == "," ou caractere == "]" ou caractere == "}" {
+                sustar
+            }
+            se caractere == ":" e (i + 1 == trecho.tamanho() ou ehEspaco(trecho[i + 1]) ou trecho[i + 1] == "," ou trecho[i + 1] == "]" ou trecho[i + 1] == "}" ou trecho[i + 1] == "\n") {
+                sustar
+            }
+            i = i + 1
+        }
+    } senao {
+        i = trecho.tamanho()
+    }
+    cursor["posicao"] = i
+    retorna trecho.subtexto(inicio, i).aparar()
+}
+
+funcao sequenciaEmFluxo(estado, cursor) {
+    var trecho = cursor["texto"]
+    cursor["posicao"] = cursor["posicao"] + 1
+    var resultado = []
+    enquanto verdadeiro {
+        pularEspacosCursor(cursor)
+        se cursor["posicao"] >= trecho.tamanho() {
+            falhar "YAML inválido: ']' não encontrado"
+        }
+        se trecho[cursor["posicao"]] == "]" {
+            cursor["posicao"] = cursor["posicao"] + 1
+            sustar
+        }
+        var item = valorEmFluxo(estado, cursor, verdadeiro)
+        resultado.adicionar(item)
+        pularEspacosCursor(cursor)
+        se cursor["posicao"] >= trecho.tamanho() {
+            falhar "YAML inválido: ']' não encontrado"
+        }
+        var separador = trecho[cursor["posicao"]]
+        cursor["posicao"] = cursor["posicao"] + 1
+        se separador == "]" {
+            sustar
+        }
+        se separador != "," {
+            falhar "YAML inválido: esperado ',' ou ']' em sequência"
+        }
+    }
+    retorna resultado
+}
+
+funcao mapaEmFluxo(estado, cursor) {
+    var trecho = cursor["texto"]
+    cursor["posicao"] = cursor["posicao"] + 1
+    var resultado = {}
+    enquanto verdadeiro {
+        pularEspacosCursor(cursor)
+        se cursor["posicao"] >= trecho.tamanho() {
+            falhar "YAML inválido: '}' não encontrado"
+        }
+        se trecho[cursor["posicao"]] == "}" {
+            cursor["posicao"] = cursor["posicao"] + 1
+            sustar
+        }
+        var chave = ""
+        var inicial = trecho[cursor["posicao"]]
+        se inicial == "'" {
+            chave = textoAspasSimples(cursor)
+        } senao se inicial == "\"" {
+            chave = textoAspasDuplas(cursor)
+        } senao {
+            chave = lerSimples(cursor, verdadeiro)
+        }
+        pularEspacosCursor(cursor)
+        var valorEntrada = valorDeMapaEmFluxo(estado, cursor)
+        resultado[chave] = valorEntrada
+        pularEspacosCursor(cursor)
+        se cursor["posicao"] >= trecho.tamanho() {
+            falhar "YAML inválido: '}' não encontrado"
+        }
+        var separador = trecho[cursor["posicao"]]
+        cursor["posicao"] = cursor["posicao"] + 1
+        se separador == "}" {
+            sustar
+        }
+        se separador != "," {
+            falhar "YAML inválido: esperado ',' ou '}' em mapa"
+        }
+    }
+    retorna resultado
+}
+
+// Valor depois da chave num mapa em fluxo (nulo se não houver ":" ou valor).
+funcao valorDeMapaEmFluxo(estado, cursor) {
+    var trecho = cursor["texto"]
+    se cursor["posicao"] >= trecho.tamanho() ou trecho[cursor["posicao"]] != ":" {
+        retorna nulo
+    }
+    cursor["posicao"] = cursor["posicao"] + 1
+    pularEspacosCursor(cursor)
+    se cursor["posicao"] >= trecho.tamanho() ou trecho[cursor["posicao"]] == "," ou trecho[cursor["posicao"]] == "}" {
+        retorna nulo
+    }
+    retorna valorEmFluxo(estado, cursor, verdadeiro)
+}
+
+funcao textoAspasSimples(cursor) {
+    var trecho = cursor["texto"]
+    var i = cursor["posicao"] + 1
+    var resultado = ""
+    enquanto i < trecho.tamanho() {
+        var caractere = trecho[i]
+        se caractere == "'" {
+            se i + 1 < trecho.tamanho() e trecho[i + 1] == "'" {
+                resultado = resultado + "'"
+                i = i + 2
+            } senao {
+                cursor["posicao"] = i + 1
+                retorna resultado
+            }
+        } senao {
+            resultado = resultado + caractere
+            i = i + 1
+        }
+    }
+    falhar "YAML inválido: aspas simples não fechadas"
+}
+
+funcao valorHexadecimal(caractere) {
+    retorna "0123456789abcdef".encontrar(caractere.minusculo())
+}
+
+// Código Unicode → caractere, montando os bytes UTF-8 como "%XX" e decodificando-os.
+funcao caractereDoCodigo(codigo) {
+    var digitos = "0123456789ABCDEF"
+    var bytes = []
+    se codigo < 128 {
+        bytes = [codigo]
+    } senao se codigo < 2048 {
+        bytes = [192 + inteiro(codigo / 64), 128 + codigo % 64]
+    } senao se codigo < 65536 {
+        bytes = [224 + inteiro(codigo / 4096), 128 + inteiro(codigo / 64) % 64, 128 + codigo % 64]
+    } senao {
+        bytes = [240 + inteiro(codigo / 262144), 128 + inteiro(codigo / 4096) % 64, 128 + inteiro(codigo / 64) % 64, 128 + codigo % 64]
+    }
+    var codificado = ""
+    var i = 0
+    enquanto i < bytes.tamanho() {
+        var byte = bytes[i]
+        codificado = codificado + "%" + digitos[inteiro(byte / 16)] + digitos[byte % 16]
+        i = i + 1
+    }
+    retorna rede.decodificarComponenteUrl(codificado)
+}
+
+funcao textoAspasDuplas(cursor) {
+    var trecho = cursor["texto"]
+    var i = cursor["posicao"] + 1
+    var resultado = ""
+    enquanto i < trecho.tamanho() {
+        var caractere = trecho[i]
+        se caractere == "\"" {
+            cursor["posicao"] = i + 1
+            retorna resultado
+        }
+        se caractere != "\\" {
+            resultado = resultado + caractere
+            i = i + 1
+            continua
+        }
+        se i + 1 >= trecho.tamanho() {
+            sustar
+        }
+        var escape = trecho[i + 1]
+        i = i + 2
+        se escape == "n" {
+            resultado = resultado + "\n"
+        } senao se escape == "t" {
+            resultado = resultado + "\t"
+        } senao se escape == "r" {
+            resultado = resultado + "\r"
+        } senao se escape == "\"" ou escape == "\\" ou escape == "/" ou escape == " " {
+            resultado = resultado + escape
+        } senao se escape == "0" {
+            resultado = resultado + caractereDoCodigo(0)
+        } senao se escape == "x" ou escape == "u" ou escape == "U" {
+            var quantidade = 2
+            se escape == "u" {
+                quantidade = 4
+            } senao se escape == "U" {
+                quantidade = 8
+            }
+            var codigo = 0
+            var k = 0
+            enquanto k < quantidade {
+                se i + k >= trecho.tamanho() {
+                    falhar "YAML inválido: escape \\" + escape + " incompleto"
+                }
+                var digito = valorHexadecimal(trecho[i + k])
+                se digito < 0 {
+                    falhar "YAML inválido: escape \\" + escape + " inválido"
+                }
+                codigo = codigo * 16 + digito
+                k = k + 1
+            }
+            i = i + quantidade
+            resultado = resultado + caractereDoCodigo(codigo)
+        } senao se escape != "\n" {
+            // Escape desconhecido: fica o caractere, como no pacote `yaml` do npm. (Quebra de
+            // linha escapada some.)
+            resultado = resultado + escape
+        }
+    }
+    falhar "YAML inválido: aspas duplas não fechadas"
+}
+
+// ── Leitura: resolução de escalares (esquema core do YAML 1.2) ──
+
+funcao resolverEscalar(bruto) {
+    se bruto == "" ou bruto == "~" ou bruto == "null" ou bruto == "Null" ou bruto == "NULL" {
+        retorna nulo
+    }
+    se bruto == "true" ou bruto == "True" ou bruto == "TRUE" {
+        retorna verdadeiro
+    }
+    se bruto == "false" ou bruto == "False" ou bruto == "FALSE" {
+        retorna falso
+    }
+    var convertido = numeroYaml(bruto)
+    se convertido["ok"] {
+        retorna convertido["numero"]
+    }
+    retorna bruto
+}
+
+funcao somenteDigitos(trecho, digitos) {
+    se trecho == "" {
+        retorna falso
+    }
+    var i = 0
+    enquanto i < trecho.tamanho() {
+        se digitos.encontrar(trecho[i]) < 0 {
+            retorna falso
+        }
+        i = i + 1
+    }
+    retorna verdadeiro
+}
+
+funcao numeroNaBase(trecho, base) {
+    var resultado = 0
+    var i = 0
+    enquanto i < trecho.tamanho() {
+        resultado = resultado * base + valorHexadecimal(trecho[i])
+        i = i + 1
+    }
+    retorna resultado
+}
+
+// { "ok": lógico, "numero": número } para inteiros e reais do esquema core.
+funcao numeroYaml(bruto) {
+    var falhou = { "ok": falso, "numero": 0 }
+    se bruto == ".nan" ou bruto == ".NaN" ou bruto == ".NAN" {
+        var nan = { "ok": verdadeiro, "numero": 0 / 0 }
+        retorna nan
+    }
+    se bruto == "0x" ou bruto == "0o" {
+        retorna falhou
+    }
+    se iniciaCom(bruto, "0x") e somenteDigitos(bruto.subtexto(2, bruto.tamanho()), "0123456789abcdefABCDEF") {
+        var hexadecimal = { "ok": verdadeiro, "numero": numeroNaBase(bruto.subtexto(2, bruto.tamanho()), 16) }
+        retorna hexadecimal
+    }
+    se iniciaCom(bruto, "0o") e somenteDigitos(bruto.subtexto(2, bruto.tamanho()), "01234567") {
+        var octal = { "ok": verdadeiro, "numero": numeroNaBase(bruto.subtexto(2, bruto.tamanho()), 8) }
+        retorna octal
+    }
+    var sinal = 1
+    var corpo = bruto
+    se iniciaCom(corpo, "-") ou iniciaCom(corpo, "+") {
+        se corpo[0] == "-" {
+            sinal = -1
+        }
+        corpo = corpo.subtexto(1, corpo.tamanho())
+    }
+    se corpo == ".inf" ou corpo == ".Inf" ou corpo == ".INF" {
+        var infinito = { "ok": verdadeiro, "numero": sinal / 0 }
+        retorna infinito
+    }
+    var digitos = "0123456789"
+    var i = 0
+    var parteInteira = ""
+    enquanto i < corpo.tamanho() e digitos.encontrar(corpo[i]) >= 0 {
+        parteInteira = parteInteira + corpo[i]
+        i = i + 1
+    }
+    var parteFracionaria = ""
+    se i < corpo.tamanho() e corpo[i] == "." {
+        i = i + 1
+        enquanto i < corpo.tamanho() e digitos.encontrar(corpo[i]) >= 0 {
+            parteFracionaria = parteFracionaria + corpo[i]
+            i = i + 1
+        }
+        se parteInteira == "" e parteFracionaria == "" {
+            retorna falhou
+        }
+    }
+    se parteInteira == "" e parteFracionaria == "" {
+        retorna falhou
+    }
+    var expoente = 0
+    se i < corpo.tamanho() e (corpo[i] == "e" ou corpo[i] == "E") {
+        i = i + 1
+        var sinalExpoente = 1
+        se i < corpo.tamanho() e (corpo[i] == "-" ou corpo[i] == "+") {
+            se corpo[i] == "-" {
+                sinalExpoente = -1
+            }
+            i = i + 1
+        }
+        var textoExpoente = ""
+        enquanto i < corpo.tamanho() e digitos.encontrar(corpo[i]) >= 0 {
+            textoExpoente = textoExpoente + corpo[i]
+            i = i + 1
+        }
+        se textoExpoente == "" {
+            retorna falhou
+        }
+        expoente = sinalExpoente * numero(textoExpoente)
+    }
+    se i < corpo.tamanho() {
+        retorna falhou
+    }
+    se parteInteira == "" {
+        parteInteira = "0"
+    }
+    var mantissa = numero(parteInteira)
+    se parteFracionaria != "" {
+        mantissa = numero(parteInteira + "." + parteFracionaria)
+    }
+    se expoente > 0 {
+        mantissa = mantissa * (10 ** expoente)
+    } senao se expoente < 0 {
+        mantissa = mantissa / (10 ** (0 - expoente))
+    }
+    var convertido = { "ok": verdadeiro, "numero": sinal * mantissa }
+    retorna convertido
+}
+
+// ── Escrita ──
+
+funcao serializarNo(valor, indentacao) {
+    se ehDicionario(valor) e valor.chaves().tamanho() > 0 {
+        retorna mapaEmBloco(valor, indentacao)
+    }
+    se ehVetor(valor) e valor.tamanho() > 0 {
+        retorna sequenciaEmBloco(valor, indentacao)
+    }
+    retorna escalarYaml(valor, indentacao)
+}
+
+funcao colecaoNaoVazia(valor) {
+    se ehDicionario(valor) {
+        retorna valor.chaves().tamanho() > 0
+    }
+    se ehVetor(valor) {
+        retorna valor.tamanho() > 0
+    }
+    retorna falso
+}
+
+funcao mapaEmBloco(dicionario, indentacao) {
+    var linhas = []
+    var chaves = dicionario.chaves()
+    var i = 0
+    enquanto i < chaves.tamanho() {
+        var chave = chaves[i]
+        var valorEntrada = dicionario[chave]
+        var prefixo = indentacao + chaveYaml(texto(chave)) + ":"
+        se colecaoNaoVazia(valorEntrada) {
+            se ehDicionario(valorEntrada) {
+                linhas.adicionar(prefixo + "\n" + mapaEmBloco(valorEntrada, indentacao + "  "))
+            } senao {
+                linhas.adicionar(prefixo + "\n" + sequenciaEmBloco(valorEntrada, indentacao + "  "))
+            }
+        } senao {
+            linhas.adicionar(prefixo + " " + escalarYaml(valorEntrada, indentacao + "  "))
+        }
+        i = i + 1
+    }
+    retorna linhas.juntar("\n")
+}
+
+funcao sequenciaEmBloco(vetor, indentacao) {
+    var linhas = []
+    var i = 0
+    enquanto i < vetor.tamanho() {
+        var item = vetor[i]
+        se colecaoNaoVazia(item) {
+            var interno = ""
+            se ehDicionario(item) {
+                interno = mapaEmBloco(item, indentacao + "  ")
+            } senao {
+                interno = sequenciaEmBloco(item, indentacao + "  ")
+            }
+            linhas.adicionar(indentacao + "- " + interno.subtexto(indentacao.tamanho() + 2, interno.tamanho()))
+        } senao {
+            linhas.adicionar(indentacao + "- " + escalarYaml(item, indentacao + "  "))
+        }
+        i = i + 1
+    }
+    retorna linhas.juntar("\n")
+}
+
+funcao escalarYaml(valor, indentacao) {
+    se valor == nulo {
+        retorna "null"
+    }
+    se ehLogico(valor) {
+        se valor {
+            retorna "true"
+        }
+        retorna "false"
+    }
+    se ehTexto(valor) {
+        retorna textoYaml(valor, indentacao)
+    }
+    se ehDicionario(valor) {
+        retorna "{}"
+    }
+    se ehVetor(valor) {
+        retorna "[]"
+    }
+    se nao (valor == valor) {
+        retorna ".nan"
+    }
+    se valor == 1 / 0 {
+        retorna ".inf"
+    }
+    se valor == -1 / 0 {
+        retorna "-.inf"
+    }
+    se valor == 0 {
+        retorna "0"
+    }
+    retorna texto(valor)
+}
+
+// Texto entre aspas simples; quebras de linha são dobradas (cada sequência de quebras ganha
+// mais uma) e seguidas da indentação. Com espaços junto a quebras, usa aspas duplas.
+funcao textoYaml(valor, indentacao) {
+    se valor.inclui(" \n") ou valor.inclui("\n ") ou valor.inclui("\t\n") ou valor.inclui("\n\t") {
+        retorna textoAspasDuplasYaml(valor)
+    }
+    var resultado = "'"
+    var i = 0
+    enquanto i < valor.tamanho() {
+        var caractere = valor[i]
+        se caractere == "'" {
+            resultado = resultado + "''"
+            i = i + 1
+        } senao se caractere == "\n" {
+            enquanto i < valor.tamanho() e valor[i] == "\n" {
+                resultado = resultado + "\n"
+                i = i + 1
+            }
+            resultado = resultado + "\n" + indentacao
+        } senao {
+            resultado = resultado + caractere
+            i = i + 1
+        }
+    }
+    retorna resultado + "'"
+}
+
+funcao textoAspasDuplasYaml(valor) {
+    var resultado = "\""
+    var i = 0
+    enquanto i < valor.tamanho() {
+        var caractere = valor[i]
+        se caractere == "\"" {
+            resultado = resultado + "\\\""
+        } senao se caractere == "\\" {
+            resultado = resultado + "\\\\"
+        } senao se caractere == "\n" {
+            resultado = resultado + "\\n"
+        } senao se caractere == "\t" {
+            resultado = resultado + "\\t"
+        } senao se caractere == "\r" {
+            resultado = resultado + "\\r"
+        } senao {
+            resultado = resultado + caractere
+        }
+        i = i + 1
+    }
+    retorna resultado + "\""
+}
+
+// Chave sem aspas quando possível; senão entre aspas duplas (ou simples, se a chave tiver
+// aspas duplas e não simples).
+funcao chaveYaml(chave) {
+    se nao chavePrecisaAspas(chave) {
+        retorna chave
+    }
+    se chave.inclui("\"") e nao chave.inclui("'") {
+        retorna textoYaml(chave, "")
+    }
+    retorna textoAspasDuplasYaml(chave)
+}
+
+funcao chavePrecisaAspas(chave) {
+    se chave == "" ou chave == "-" ou chave == "?" {
+        retorna verdadeiro
+    }
+    se "\t ,[]{}#&*!|>'\"%@`".inclui(chave[0]) {
+        retorna verdadeiro
+    }
+    se iniciaCom(chave, "- ") ou iniciaCom(chave, "? ") ou iniciaCom(chave, "-\t") ou iniciaCom(chave, "?\t") {
+        retorna verdadeiro
+    }
+    se chave.inclui("\n") ou chave.inclui(": ") ou chave.inclui(":\t") ou chave.inclui(" #") ou chave.inclui("\t#") {
+        retorna verdadeiro
+    }
+    var ultimo = chave[chave.tamanho() - 1]
+    se ultimo == " " ou ultimo == "\t" ou ultimo == ":" {
+        retorna verdadeiro
+    }
+    retorna nao ehTexto(resolverEscalar(chave))
+}

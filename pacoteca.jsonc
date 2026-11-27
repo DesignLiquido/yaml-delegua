@@ -10,5 +10,10 @@
 
   "dependencias": {},
 
-  "simbolos": []
+  "simbolos": [
+    { "tipo": "funcao", "nome": "yamlParaDicionario", "tipoRetorno": "qualquer", "argumentos": [{ "nome": "conteudoYaml", "tipo": "texto" }], "documentacao": "Converte texto YAML em valor de Delégua (normalmente um dicionário); lança erro se for inválido." },
+    { "tipo": "funcao", "nome": "objetoDeleguaParaYaml", "tipoRetorno": "texto", "argumentos": [{ "nome": "objeto", "tipo": "qualquer" }], "documentacao": "Converte um valor de Delégua em texto YAML." },
+    { "tipo": "funcao", "nome": "lerYaml", "tipoRetorno": "qualquer", "argumentos": [{ "nome": "caminho", "tipo": "texto" }], "documentacao": "Lê e converte um arquivo YAML." },
+    { "tipo": "funcao", "nome": "escreverYaml", "tipoRetorno": "vazio", "argumentos": [{ "nome": "caminho", "tipo": "texto" }, { "nome": "objeto", "tipo": "qualquer" }], "documentacao": "Grava um valor de Delégua como YAML em um arquivo." }
+  ]
 }

@@ -1,0 +1,173 @@
+importar { grupo, teste, afirmar } de "testes"
+importar tudo como yaml de "../fontes/yaml.delegua"
+importar tudo como arquivos de "arquivos"
+
+// Forma canônica de um valor, para comparar estruturas inteiras.
+funcao canonico(valor) {
+    se valor == nulo {
+        retorna "nulo"
+    }
+    var tipoValor = tipo de valor
+    se tipoValor == "texto" {
+        retorna "'" + valor + "'"
+    }
+    se tipoValor == "lógico" ou tipoValor == "logico" {
+        se valor {
+            retorna "verdadeiro"
+        }
+        retorna "falso"
+    }
+    se tipoValor == "dicionário" ou tipoValor == "dicionario" {
+        var partes = []
+        var chaves = valor.chaves()
+        var i = 0
+        enquanto i < chaves.tamanho() {
+            partes.adicionar(chaves[i] + ":" + canonico(valor[chaves[i]]))
+            i = i + 1
+        }
+        retorna "{" + partes.juntar(",") + "}"
+    }
+    se tipoValor == "vetor" ou tipoValor == "tupla" ou texto(tipoValor).terminaCom("[]") {
+        var itens = []
+        var j = 0
+        enquanto j < valor.tamanho() {
+            itens.adicionar(canonico(valor[j]))
+            j = j + 1
+        }
+        retorna "[" + itens.juntar(",") + "]"
+    }
+    retorna texto(valor)
+}
+
+grupo("Leitura", funcao() {
+    teste("exemplo do delegua-yaml", funcao() {
+        var resultado = yaml.yamlParaDicionario("openapi: 3.0.0\nservers:\n  - url: 'https://api.designliquido.com.br'")
+        afirmar.igual("3.0.0", resultado["openapi"])
+        afirmar.igual(1, resultado["servers"].tamanho())
+        afirmar.igual("https://api.designliquido.com.br", resultado["servers"][0]["url"])
+    })
+
+    teste("escalares do esquema core", funcao() {
+        var resultado = yaml.yamlParaDicionario("a: 1\nb: -2.5\nc: true\nd: False\ne: ~\nf:\ng: null\nh: 0x1F\ni: 0o17\nj: 1e3\nk: 2.5E-1\nl: texto simples\nm: it's\nn: '12'\no: 3.0.0\np: .5")
+        afirmar.igual("{a:1,b:-2.5,c:verdadeiro,d:falso,e:nulo,f:nulo,g:nulo,h:31,i:15,j:1000,k:0.25,l:'texto simples',m:'it's',n:'12',o:'3.0.0',p:0.5}", canonico(resultado))
+        var especiais = yaml.yamlParaDicionario("[.inf, -.Inf, .nan]")
+        afirmar.igual(1 / 0, especiais[0])
+        afirmar.igual(-1 / 0, especiais[1])
+        afirmar.verdadeiro(nao (especiais[2] == especiais[2]))
+    })
+
+    teste("aspas e escapes", funcao() {
+        var resultado = yaml.yamlParaDicionario("a: 'it''s # não é comentário'\nb: \"tab\\taspas\\\"barra\\\\\"\nc: \"\\u00e9\\x41\"\nd: valor # comentário")
+        afirmar.igual("it's # não é comentário", resultado["a"])
+        afirmar.igual("tab\taspas\"barra\\", resultado["b"])
+        afirmar.igual("éA", resultado["c"])
+        afirmar.igual("valor", resultado["d"])
+    })
+
+    teste("sequências e mapas aninhados", funcao() {
+        afirmar.igual("['a',['b','c'],{x:1},{y:2,z:3},nulo]", canonico(yaml.yamlParaDicionario("- a\n- - b\n  - c\n-\n  x: 1\n- y: 2\n  z: 3\n-")))
+        afirmar.igual("{chave:['a','b'],outra:{x:{y:1}}}", canonico(yaml.yamlParaDicionario("chave:\n- a\n- b\noutra:\n  x:\n    y: 1")))
+    })
+
+    teste("coleções em fluxo", funcao() {
+        var resultado = yaml.yamlParaDicionario("b: [1, 2, {c: d, e: [x, 'y, z']}]\nvazios: [[], {}]\njson: {\"json\": [1, 2.5, \"x\"], semAspas: valor}\nlongo: [um,\n  dois]")
+        afirmar.igual("{b:[1,2,{c:'d',e:['x','y, z']}],vazios:[[],{}],json:{json:[1,2.5,'x'],semAspas:'valor'},longo:['um','dois']}", canonico(resultado))
+    })
+
+    teste("escalares em bloco", funcao() {
+        var resultado = yaml.yamlParaDicionario("c: |\n  x\n  y\nd: >-\n  p\n  q\n\n  r\nb: >\n  um\n  dois\n\n  tres\n    mais\n  fim\na: |+\n  x\n\ne: |-\n  sem quebra\nf:\n  - |\n    item\n")
+        afirmar.igual("x\ny\n", resultado["c"])
+        afirmar.igual("p q\nr", resultado["d"])
+        afirmar.igual("um dois\ntres\n  mais\nfim\n", resultado["b"])
+        afirmar.igual("x\n\n", resultado["a"])
+        afirmar.igual("sem quebra", resultado["e"])
+        afirmar.igual("item\n", resultado["f"][0])
+    })
+
+    teste("escalares em várias linhas", funcao() {
+        var resultado = yaml.yamlParaDicionario("x: plain\n  continua\n\n  depois\ny: 'aspas\n  dobradas'")
+        afirmar.igual("plain continua\ndepois", resultado["x"])
+        afirmar.igual("aspas dobradas", resultado["y"])
+    })
+
+    teste("âncoras, referências e etiquetas", funcao() {
+        var resultado = yaml.yamlParaDicionario("f: &x {g: 1}\nh: *x\nbase: &b\n  k: 1\nfilho: *b\ne: !!str 12\nn: !!int '7'\nlista:\n  - &item um\n  - *item")
+        afirmar.igual(1, resultado["h"]["g"])
+        afirmar.igual(1, resultado["filho"]["k"])
+        afirmar.igual("12", resultado["e"])
+        afirmar.igual(7, resultado["n"])
+        afirmar.igual("['um','um']", canonico(resultado["lista"]))
+    })
+
+    teste("documentos, diretivas e comentários", funcao() {
+        afirmar.igual("{x:'plain continua'}", canonico(yaml.yamlParaDicionario("%YAML 1.2\n--- \n# c\nx: plain\n  continua\n...\nlixo")))
+        afirmar.igual("{a:1}", canonico(yaml.yamlParaDicionario("# início\na: 1 # fim\n---\nb: 2")))
+        afirmar.igual("texto", yaml.yamlParaDicionario("--- texto"))
+        afirmar.nulo(yaml.yamlParaDicionario(""))
+        afirmar.igual("{a:1,b:2}", canonico(yaml.yamlParaDicionario("a: 1\r\nb: 2\r\n")))
+    })
+
+    teste("YAML inválido lança erro", funcao() {
+        afirmar.erro(funcao() { yaml.yamlParaDicionario("a: [1, 2") })
+        afirmar.erro(funcao() { yaml.yamlParaDicionario("a: 'aberto") })
+        afirmar.erro(funcao() { yaml.yamlParaDicionario("a: *inexistente") })
+        afirmar.erro(funcao() { yaml.yamlParaDicionario("a: 1\nsemDoisPontos") })
+        afirmar.igual("q", yaml.yamlParaDicionario("a: \"\\q\"")["a"])
+    })
+})
+
+grupo("Escrita", funcao() {
+    teste("formatos do delegua-yaml", funcao() {
+        afirmar.igual("- 'teste'\n- '123'\n- '456'\n", yaml.objetoDeleguaParaYaml(["teste", "123", "456"]))
+        afirmar.igual("a: 1\nb: 2.5\nc: true\nd: null\ne: 'x'\n", yaml.objetoDeleguaParaYaml({ "a": 1, "b": 2.5, "c": verdadeiro, "d": nulo, "e": "x" }))
+        var servidor = { "url": "https://a", "b": 1 }
+        afirmar.igual("openapi: '3.0.0'\nservers:\n  - url: 'https://a'\n    b: 1\n", yaml.objetoDeleguaParaYaml({ "openapi": "3.0.0", "servers": [servidor] }))
+    })
+
+    teste("aninhamento e coleções vazias", funcao() {
+        afirmar.igual("- - 1\n  - 2\n- - 3\n", yaml.objetoDeleguaParaYaml([[1, 2], [3]]))
+        afirmar.igual("a:\n  b:\n    c: 1\n", yaml.objetoDeleguaParaYaml({ "a": { "b": { "c": 1 } } }))
+        afirmar.igual("a: []\nb: {}\n", yaml.objetoDeleguaParaYaml({ "a": [], "b": {} }))
+        afirmar.igual("[]\n", yaml.objetoDeleguaParaYaml([]))
+        afirmar.igual("{}\n", yaml.objetoDeleguaParaYaml({}))
+        var interno = { "c": { "d": 1 } }
+        var comLista = { "b": [1, 2] }
+        afirmar.igual("a:\n  - b:\n      - 1\n      - 2\n  - c:\n      d: 1\n", yaml.objetoDeleguaParaYaml({ "a": [comLista, interno] }))
+        afirmar.igual("- {}\n- []\n", yaml.objetoDeleguaParaYaml([{}, []]))
+    })
+
+    teste("textos", funcao() {
+        afirmar.igual("'só'\n", yaml.objetoDeleguaParaYaml("só"))
+        afirmar.igual("'it''s'\n", yaml.objetoDeleguaParaYaml("it's"))
+        afirmar.igual("'a\n\nb'\n", yaml.objetoDeleguaParaYaml("a\nb"))
+        afirmar.igual("a:\n  b: 'x\n\n    y'\n", yaml.objetoDeleguaParaYaml({ "a": { "b": "x\ny" } }))
+        afirmar.igual("- '  lead'\n- 'trail '\n- ''\n", yaml.objetoDeleguaParaYaml(["  lead", "trail ", ""]))
+        afirmar.igual("a: \"x \\ny\"\n", yaml.objetoDeleguaParaYaml({ "a": "x \ny" }))
+    })
+
+    teste("chaves", funcao() {
+        // "1" primeiro: no delegua-node, chaves numéricas vêm antes (como em objetos JavaScript).
+        var chaves = { "1": 3, "chave com espaço": 1, "a: b": 2, "true": 4, "": 5, "-x": 6, "x#y": 7, "#x": 8, "k\"q": 9, "a b ": 10 }
+        afirmar.igual("\"1\": 3\nchave com espaço: 1\n\"a: b\": 2\n\"true\": 4\n\"\": 5\n-x: 6\nx#y: 7\n\"#x\": 8\nk\"q: 9\n\"a b \": 10\n", yaml.objetoDeleguaParaYaml(chaves))
+    })
+
+    teste("números especiais", funcao() {
+        afirmar.igual("- .nan\n- .inf\n- -.inf\n- 0\n- 0.1\n", yaml.objetoDeleguaParaYaml([0 / 0, 1 / 0, -1 / 0, 0, 0.1]))
+    })
+
+    teste("ida e volta", funcao() {
+        var original = { "nome": "Ana", "idades": [30, 31], "texto": "linha 1\nlinha 2", "aspas": "it's \"x\"", "vazio": nulo, "ativo": falso, "numeroEmTexto": "42" }
+        var volta = yaml.yamlParaDicionario(yaml.objetoDeleguaParaYaml(original))
+        afirmar.igual(canonico(original), canonico(volta))
+    })
+})
+
+grupo("Arquivos", funcao() {
+    teste("escrever e ler YAML", funcao() {
+        var caminho = "testes/.temporario.yaml"
+        yaml.escreverYaml(caminho, { "x": [1, 2], "y": "z" })
+        var lido = yaml.lerYaml(caminho)
+        afirmar.igual("{x:[1,2],y:'z'}", canonico(lido))
+        arquivos.remover(caminho)
+    })
+})
